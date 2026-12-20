@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  pages: write
+  id-token: write
 concurrency:
   group: rx-lab
   cancel-in-progress: false
@@ -42,6 +44,25 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > dist/commit.txt
           printf '%s\n' 'Build only; no hardware tests. Control and upstream RX are separate firmware images. Verify flash settings before use.' > dist/README.txt
           tar -czf CellShift-RX-LAB.tar.gz -C dist .
+      - name: Prepare web installer
+        shell: bash
+        run: |
+          cp -r installer site
+          python - <<'PY'
+          import json, pathlib, shutil, os
+          src=pathlib.Path(".upstream/NoModem/apps/cell_scan/build")
+          dst=pathlib.Path("site")
+          args=json.loads((src/"flasher_args.json").read_text())
+          parts=[]
+          for i,(offset,name) in enumerate(args["flash_files"].items()):
+              out=f"part-{i}.bin"
+              shutil.copyfile(src/name,dst/out)
+              parts.append({"path":out,"offset":int(offset,0)})
+          (dst/"manifest.json").write_text(json.dumps({"name":"CellShift RX LAB (upstream scanner)","version":os.environ["GITHUB_SHA"][:12],"builds":[{"chipFamily":"ESP32-S3","parts":parts}]}))
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
       - uses: actions/upload-artifact@v4
         with:
           name: CellShift-RX-LAB
@@ -59,3 +80,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v0.1.0-rx-lab-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" CellShift-RX-LAB.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v0.1.0 RX LAB" --notes "Build-only baseline. Separate control and upstream scanner images; no integrated touchscreen or hardware validation."
+  deploy:
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - uses: actions/deploy-pages@v4
+        id: deployment
