@@ -18,7 +18,8 @@ static i2c_master_dev_handle_t ft;
 static QueueHandle_t taps;
 static atomic_bool touch_fault;
 static atomic_uint pll_count;
-static bool stopped, ready;
+static bool stopped, ready, paired;
+static int active_band;
 static int band_index, page, count, missed, correction;
 static const int bands[]={2,66,7,1,3,25,30,70};
 static const struct cell *results;
@@ -165,7 +166,8 @@ void panel_start(int error,int ppb){
 static void home(void){
     char buf[48];
     line(54,210,WHITE,"");
-    snprintf(buf,sizeof buf,"BAND %d",bands[band_index]);
+    if(paired) strcpy(buf,"B2 + B66");
+    else snprintf(buf,sizeof buf,"BAND %d",bands[band_index]);
     tile(6,60,52,48,CARD,WHITE,"-");
     tile(60,60,120,48,CARD,MINT,buf);
     tile(182,60,52,48,CARD,WHITE,"+");
@@ -184,14 +186,16 @@ static void home(void){
         line(204,22,WHITE,c->nprb?buf:"NO MIB");
         if(count>1) line(226,20,MINT,"TAP FOR NEXT CELL");
     }else if(count==0){
-        line(132,35,MINT,"RECEIVER READY");
+        line(115,35,MINT,"RECEIVER READY");
         snprintf(buf,sizeof buf,"XTAL %d PPB",correction);
-        line(170,32,WHITE,buf);
-        line(202,30,WHITE,"SELECT BAND + / -");
+        line(150,32,WHITE,buf);
+        tile(6,194,228,54,CARD,MINT,"SCAN 2 + 66");
     }else if(count==-1){
         line(138,36,WHITE,stopped?"SCAN STOPPED":"NO CELLS FOUND");
     }
-    if(count!=0){
+    if(count!=0 && stopped){
+        line(244,22,AMBER,"STOPPED / PARTIAL");
+    }else if(count!=0){
         snprintf(buf,sizeof buf,"PLL %u / SKIP %d",(unsigned)pll_count,missed);
         line(244,22,AMBER,buf);
     }
@@ -212,17 +216,25 @@ static void test_view(void){
     line(185,30,WHITE,buf);
 }
 void panel_pll(void){atomic_fetch_add(&pll_count,1);}
-bool panel_point(int khz,int lo,int hi,int n,int skipped){
+bool panel_point(int khz,int done,int total,int n,int skipped){
     Tap t;
     while(taps && xQueueReceive(taps,&t,0)==pdTRUE){
         if(t.y>=269) stopped=true;
     }
     if(stopped) return false;
     int64_t now=esp_timer_get_time();
-    if(now-last_update>=350000){
+    int band=scan_band(khz);
+    if(done==0 || active_band!=band || now-last_update>=350000){
+        if(active_band!=band){
+            char label[40];
+            if(band) snprintf(label,sizeof label,"SCANNING BAND %d",band);
+            else strcpy(label,"SCANNING LTE");
+            line(62,38,MINT,label);
+            active_band=band;
+        }
         last_update=now;
         char buf[48];
-        int pct=(khz-lo)/100*100/((hi-lo)/100+1);
+        int pct=total>0?done*100/total:0;
         snprintf(buf,sizeof buf,"%.1f MHZ   %d%%",khz/1000.,pct);
         line(106,32,WHITE,buf);
         int w=220*pct/100;
@@ -236,7 +248,9 @@ bool panel_point(int khz,int lo,int hi,int n,int skipped){
     return true;
 }
 void panel_summary(int skips){missed=skips;}
-void panel_begin(bool test){
+void panel_begin(bool test, bool dual){
+    active_band=-1;
+    paired=dual;
     stopped=false; missed=0; pll_count=0; test_n=0;
     if(taps) xQueueReset(taps);
     line(54,266,WHITE,"");
@@ -251,7 +265,7 @@ void panel_end(const struct cell *cells,int n,int ppb){
     page=0;
     home();
     if(n==-2) test_view();
-    if(stopped && n>0) line(112,24,AMBER,"PARTIAL RESULTS");
+
     if(taps) xQueueReset(taps);
 }
 int panel_poll(void){
@@ -265,14 +279,18 @@ int panel_poll(void){
     Tap t;
     if(!taps || xQueueReceive(taps,&t,0)!=pdTRUE) return 0;
     if(t.y>=60 && t.y<108 && (t.x<58 || t.x>=182)){
-        band_index=(band_index+(t.x<58?7:1))%8;
+        if(paired) band_index=t.x<58?0:1;
+        else band_index=(band_index+(t.x<58?7:1))%8;
+        paired=false;
         count=0;
         home();
+    }else if(count==0 && t.y>=194 && t.y<248 && t.x>=6 && t.x<234){
+        return -2;
     }else if(t.y>=112 && t.y<246 && count>1){
         page=(page+1)%count;
         home();
     }else if(t.y>=269 && t.y<315){
-        if(t.x>=6 && t.x<118) return bands[band_index];
+        if(t.x>=6 && t.x<118) return paired?-2:bands[band_index];
         if(t.x>=122 && t.x<234) return -1;
     }
     return 0;

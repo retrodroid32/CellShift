@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 
-version = os.environ.get("CS_VERSION", "0.2.0-lab.local")
+version = os.environ.get("CS_VERSION", "0.2.1-lab.local")
 src = SRC.parent / "Touch"
 run("git", "clone", "--no-local", str(SRC), str(src))
 run("git", "checkout", "--detach", REV, cwd=src)

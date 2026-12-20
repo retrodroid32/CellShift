@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  CS_VERSION: 0.2.0-lab.${{ github.run_number }}.${{ github.run_attempt }}
+  CS_VERSION: 0.2.1-lab.${{ github.run_number }}.${{ github.run_attempt }}
 concurrency:
   group: rx-lab
   cancel-in-progress: false
