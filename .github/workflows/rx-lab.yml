@@ -39,7 +39,7 @@ jobs:
             cp "$src"/*.bin "$dst/"
             cp -r "$src"/bootloader "$src"/partition_table "$dst/"
           done
-          git archive HEAD | gzip > dist/cellshift-source.tar.gz
+          git -c safe.directory="$GITHUB_WORKSPACE" archive HEAD | gzip > dist/cellshift-source.tar.gz
           tar --exclude=.git --exclude=build -czf dist/nomodem-source.tar.gz -C .upstream NoModem
           printf '%s\n' "$GITHUB_SHA" > dist/commit.txt
           printf '%s\n' 'Build only; no hardware tests. Control and upstream RX are separate firmware images. Verify flash settings before use.' > dist/README.txt
