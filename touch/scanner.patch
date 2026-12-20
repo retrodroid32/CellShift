@@ -106,15 +106,44 @@
  }
 --- a/apps/cell_scan/main/scan.c
 +++ b/apps/cell_scan/main/scan.c
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,8 @@
  
  #include "lte_phy_internal.h"
  #include "scan.h"
 +#include "panel.h"
++extern void cs_select_ports(int ports);
  #include "sdr_os.h"
  
  #define P sdr_console_printf
-@@ -270,11 +271,15 @@
+@@ -197,7 +199,8 @@
+ 		c->nprb = mib.nprb;
+ 		c->ports = mib.ports;
+ 		c->sfn = mib.sfn;
+-		if (mib.nprb == 50 && mib.ports == 2 && esp_sdr_cell_regs_build(c->pci, mib.phich_res, mib.phich_ext) != 0)
++		cs_select_ports(mib.ports);
++		if (mib.nprb == 50 && (mib.ports == 2 || mib.ports == 4) && esp_sdr_cell_regs_build(c->pci, mib.phich_res, mib.phich_ext) != 0)
+ 			return -EINVAL;
+ 		return 1;
+ 	}
+@@ -241,7 +244,7 @@
+ 	return false;
+ }
+ 
+-/* A new cell found at the tuned point: null its offset (crystal), MIB, then SIB1 (10 MHz, 2 ports). */
++/* A new cell found at the tuned point: null its offset (crystal), MIB, then SIB1 (10 MHz, 2 or 4 ports). */
+ static void details(struct cell *c)
+ {
+ 	if (c->layout != CS_FDD_NORMAL) return;
+@@ -255,7 +258,7 @@
+ 	if (read_mib(c, &frame_start, &b, &cfo, &c->xtal_ok) == 1) {
+ 		c->ppb = ppb_for(ppb, cfo, c->khz);
+ 		c->cfo_hz = (float)(ppb_was - c->ppb) * hz_of(c->khz) * 1e-9f; /* the precise offset at the scan's value */
+-		if (c->nprb == 50 && c->ports == 2) read_sib1(c, frame_start, &b);
++		if (c->nprb == 50 && (c->ports == 2 || c->ports == 4)) read_sib1(c, frame_start, &b);
+ 	}
+ out:
+ 	(void)esp_sdr_set_freq_corr_ppb(ppb_was);
+@@ -270,11 +273,15 @@
  int scan_run(const int32_t (*ranges)[2], int nranges, int shifts, struct cell *out, int max)
  {
  	const int64_t t = esp_timer_get_time();
@@ -131,7 +160,7 @@
  			if (tune_khz(khz) != 0) {
  				unreachable++;
  				continue;
-@@ -305,6 +310,8 @@
+@@ -305,6 +312,8 @@
  			if (points % 100 == 99) P("scan: %ld.%ld MHz, %d cells\n", (long)(khz / 1000), (long)(khz % 1000 / 100), n);
  		}
  	}
@@ -140,7 +169,50 @@
  	qsort(out, (size_t)n, sizeof(*out), by_khz);
  	P("scan: %d points (%d not tunable), %d cells, %.0f s\n", points, unreachable, n,
  	  (double)(esp_timer_get_time() - t) / 1e6);
-@@ -476,6 +483,7 @@
+@@ -352,7 +361,8 @@
+ 	P("lock: %ld.%ld MHz, a line about every second; any key stops\n", (long)(khz / 1000), (long)(khz % 1000 / 100));
+ 	while (sdr_console_getc() >= 0) {
+ 	}
+-	for (int s = 0; s < 600 && sdr_console_getc() < 0; s++) {
++	panel_meter_start(khz, pci);
++	for (int s = 0; s < 600 && sdr_console_getc() < 0 && !panel_meter_stop(); s++) {
+ 		const int64_t t = esp_timer_get_time();
+ 		struct cell f[6];
+ 		const int n = pss_round(shifts, f, 6);
+@@ -360,10 +370,13 @@
+ 		for (int i = 0; i < n; i++)
+ 			if ((pci < 0 || f[i].pci == pci) && (b < 0 || f[i].signal_db > f[b].signal_db)) b = i;
+ 		if (b < 0) {
++			panel_meter_sample(NULL);
+ 			P("lock: no cell%s\n", pci < 0 ? "" : " with this PCI");
+ 		} else if (!real_cell(&f[b])) {
++			panel_meter_sample(NULL);
+ 			P("lock: PCI %3d here is an image of a cell 16, 32 or 48 MHz away\n", f[b].pci);
+ 		} else {
++			panel_meter_sample(&f[b]);
+ 			char bar[21];
+ 			const int k = (int)fmaxf(0.0f, fminf(20.0f, f[b].snr_db));
+ 			memset(bar, '#', (size_t)k);
+@@ -375,6 +388,7 @@
+ 		const int64_t left = 1000000 - (esp_timer_get_time() - t);
+ 		if (left > 0) sdr_sleep_us((uint32_t)left);
+ 	}
++	panel_meter_end();
+ 	P("lock: stopped\n");
+ }
+ 
+@@ -406,8 +420,8 @@
+ 				 c->si.barred ? " barred" : "");
+ 		} else if (c->nprb != 50) {
+ 			snprintf(details, sizeof(details), "details: 10 MHz cells only for now");
+-		} else if (c->ports != 2) {
+-			snprintf(details, sizeof(details), "details: 2-port cells only for now");
++		} else if (c->ports != 2 && c->ports != 4) {
++			snprintf(details, sizeof(details), "details: requires 2 or 4 ports");
+ 		} else {
+ 			snprintf(details, sizeof(details), "no SIB1 (weak?)");
+ 		}
+@@ -476,6 +490,7 @@
  		pss_search(g_x0, n0, CS_SHIFTS_WIDE, &h);
  		phantoms += cs_identify(g_x0, n0, g_x1, n1, h.cand[h.best], &id) != 0;
  	}
@@ -210,3 +282,130 @@
  phy_init, data, phy,     0xf000,  0x1000,
 -factory,  app,  factory, 0x10000, 0x3F0000,
 +factory,  app,  factory, 0x10000, 0xFF0000,
+--- a/components/lte_phy/dl_rar.c
++++ b/components/lte_phy/dl_rar.c
+@@ -288,9 +288,14 @@
+ static inline void sfbc_pair_samples(cplxf r0, cplxf r1, const cplxf *h0, const cplxf *h1,
+ 				     int a, int b, float soft[4], bool normalize);
+ 
++/* Scanner only. The two extra pilot vectors survive arena resets during SIB1. */
++extern bool cs_four_ports;
++static cplxf cs_h2[NCRS], cs_h3[NCRS];
++static void cs_pair(cplxf r0, cplxf r1, const cplxf *h0, const cplxf *h1,
++                    int a, int b, int odd, float *soft, bool normalize);
+ static bool pdsch_has_crs(int symbol)
+ {
+-	return symbol == 0 || symbol == 4 || symbol == 7 || symbol == 11;
++	return (cs_four_ports && (symbol == 1 || symbol == 8)) || symbol == 0 || symbol == 4 || symbol == 7 || symbol == 11;
+ }
+ 
+ static bool pdsch_has_central_signals(int subframe, int symbol)
+@@ -448,7 +453,10 @@
+ 					first = kabs;
+ 					continue;
+ 				}
+-				sfbc_pair(grid, control->h0, control->h1, first, kabs, bits, true);
++				if (cs_four_ports)
++					cs_pair(grid_at(grid, first), grid_at(grid, kabs), control->h0, control->h1,
++					        first, kabs, (kidx_in / 4) & 1, bits, true);
++				else sfbc_pair(grid, control->h0, control->h1, first, kabs, bits, true);
+ 				first = -1;
+ 				nbits = 4;
+ 			} else {
+@@ -981,7 +989,9 @@
+ 	float soft[32];
+ 	for (int p = 0; p < 8; p++) {
+ 		const int a = ks[2 * p], b = ks[2 * p + 1];
+-		sfbc_pair_samples(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b,
++		if (cs_four_ports)
++			cs_pair(grid_ref_at(td,a), grid_ref_at(td,b), hp0, hp1, a, b, p & 1, soft + 4*p, true);
++		else sfbc_pair_samples(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b,
+ 				  soft + 4 * p, true);
+ 	}
+ 	/* descramble: c_init = (ns/2 + 1)(2 PCI + 1) 2^9 + PCI */
+@@ -1156,10 +1166,21 @@
+ 	sfbc_pair_samples(grid_at(fft, a), grid_at(fft, b), h0, h1, a, b, soft, normalize);
+ }
+ 
++/* SFBC-FSTD alternates pairs 0/2 and 1/3. In slot zero of the
++ * subframe the reference offsets within each pair are identical. */
++static void cs_pair(cplxf r0, cplxf r1, const cplxf *h0, const cplxf *h1,
++                    int a, int b, int odd, float *soft, bool normalize)
++{
++	const int off = (PCI + 3*odd) % 6;
++	const cplxf *x = odd ? h1 : h0, *y = odd ? cs_h3 : cs_h2;
++	sfbc_soft(r0, r1, crs_interp(x,off,a) + crs_interp(x,off,b),
++	          crs_interp(y,off,a) + crs_interp(y,off,b), soft, normalize);
++}
++
+ /* The four data REs of the REG starting at `first`; symbol 0 skips its two CRS REs. */
+ static inline void pdcch_reg_res(int first, int symbol, int k[4])
+ {
+-	if (symbol != 0) {
++	if (symbol != 0 && !(cs_four_ports && symbol == 1)) {
+ 		for (int i = 0; i < 4; i++) k[i] = first + i;
+ 		return;
+ 	}
+@@ -1203,6 +1224,11 @@
+ static inline void pdcch_reg_soft(const cplxf r[4], const int k[4], const cplxf *h0,
+ 				  const cplxf *h1, float soft[8], bool normalize)
+ {
++	if (cs_four_ports) {
++		cs_pair(r[0],r[1],h0,h1,k[0],k[1],0,soft,normalize);
++		cs_pair(r[2],r[3],h0,h1,k[2],k[3],1,soft+4,normalize);
++		return;
++	}
+ 	cplxf g0[4], g1[4];
+ 	crs_interp_reg(h0, PCI % 6, k, g0);
+ 	crs_interp_reg(h1, (PCI + 3) % 6, k, g1);
+@@ -2034,6 +2060,15 @@
+ 	struct pdsch_fft_job job = {.words = words, .n = n, .start = start, .symbol = 2};
+ 	bool early_rar = common && rnti != 0xffff;
+ 	bool submitted = early_rar && submit_prefetch_fft(&job, common);
++	if (cs_four_ports) {
++		int kp[NCRS];
++		demod_full_symbol(words, n, start, 1, fft, true);
++		for (int port = 0; port <= 1; port++) {
++			cplxf *h = port ? cs_h3 : cs_h2;
++			crs_ref(2 * subframe, 1, port, ref, kp, buf);
++			for (int j = 0; j < NCRS; j++) h[j] = grid_at(fft, kp[j]) * conjf(ref[j]);
++		}
++	}
+ 	demod_full_symbol(words, n, start, 0, fft, true);
+ 	control_channel_crs(fft, subframe, h0, h1, ref, buf);
+ 	if (*cfi == 0) {
+--- a/components/lte_phy/cell_regs.c
++++ b/components/lte_phy/cell_regs.c
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: AGPL-3.0-or-later */
+ /* The PDCCH REG order of a 50 PRB cell on the chip (36.211 6.2.4, 6.7, 6.9, 6.8.5), as srsRAN's srsran_regs_init:
+- * any PCI, PHICH resource and duration; 1 or 2 ports, normal CP, FDD. CONFIG_LTE_PHY_ANY_CELL builds only. */
++ * any PCI, PHICH resource and duration; 1, 2 or 4 ports, normal CP, FDD. CONFIG_LTE_PHY_ANY_CELL builds only. */
+ #include <stdbool.h>
+ 
+ #include "cell_regs.h"
+@@ -9,6 +9,8 @@
+ uint16_t cell_pdcch_regs[3][CELL_REGS_MAX];
+ uint16_t cell_pdcch_nregs[3];
+ int cell_regs_pci = -1;
++bool cs_four_ports;
++void cs_select_ports(int ports) { cs_four_ports = ports == 4; }
+ 
+ enum { nprb = 50, nregs = nprb * 8 };
+ 
+@@ -24,9 +26,12 @@
+ 	/* Per PRB: symbol 0 has 2 REGs (6 REs, 2 CRS), symbols 1 and 2 have 3 (4 REs); lowest symbol, then k. */
+ 	for (int prb = 0; prb < nprb; prb++) {
+ 		static const uint8_t order[8][2] = {{0, 0}, {1, 0}, {2, 0}, {1, 1}, {2, 1}, {0, 1}, {1, 2}, {2, 2}};
+-		for (int i = 0; i < 8; i++) {
+-			const int l = order[i][0], j = order[i][1];
+-			reg[n++] = (uint16_t)(600 * l + 12 * prb + j * (l ? 4 : 6));
++		/* With CRS on symbol 1 its two REGs occur in rounds 0 and 2, just like symbol 0. */
++		static const uint8_t order4[7][2] = {{0,0},{1,0},{2,0},{2,1},{0,1},{1,1},{2,2}};
++		const uint8_t (*map)[2] = cs_four_ports ? order4 : order;
++		for (int i = 0; i < (cs_four_ports ? 7 : 8); i++) {
++			const int l = map[i][0], j = map[i][1];
++			reg[n++] = (uint16_t)(600 * l + 12 * prb + j * ((l == 0 || (cs_four_ports && l == 1)) ? 6 : 4));
+ 		}
+ 	}
+ 	/* PCFICH: 4 REGs of symbol 0 from k = 6 (PCI mod 100), a quarter of the band apart. */

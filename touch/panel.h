@@ -10,3 +10,7 @@ void panel_pll(void);
 void panel_test_report(int n,int bad,int noise);
 bool panel_point(int khz,int done,int total,int n,int skipped);
 void panel_summary(int skips);
+void panel_meter_start(int khz,int pci);
+void panel_meter_sample(const struct cell *c);
+bool panel_meter_stop(void);
+void panel_meter_end(void);

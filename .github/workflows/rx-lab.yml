@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  CS_VERSION: 0.2.1-lab.${{ github.run_number }}.${{ github.run_attempt }}
+  CS_VERSION: 0.3.0-lab.${{ github.run_number }}.${{ github.run_attempt }}
 concurrency:
   group: rx-lab
   cancel-in-progress: false
@@ -33,6 +33,8 @@ jobs:
         run: |
           . /opt/esp/idf/export.sh
           python tools/build_touch.py
+          python tools/test_rx.py .upstream/Touch
+          python tools/check_uplink.py
       - name: Package binaries and corresponding source
         shell: bash
         run: |
@@ -94,7 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$CS_VERSION" CellShift-${{ env.CS_VERSION }}.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v$CS_VERSION FNK0104B Touch RX" --notes "16 MB Freenove FNK0104B touch scanner. Separate headless recovery and control builds. Hardware testing pending. Back up before flashing."
+          gh release create "v$CS_VERSION" CellShift-${{ env.CS_VERSION }}.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v$CS_VERSION FNK0104B Touch RX" --notes "16 MB Freenove FNK0104B RX. Experimental four-port SIB1, network IDs, live signal meter and offline uplink math. Separate headless recovery and control builds. Hardware testing pending. Back up before flashing."
   deploy:
     permissions:
       pages: write

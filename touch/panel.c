@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <complex.h>
+#include <math.h>
+#include "panel.h"
 
 static spi_device_handle_t lcd;
 static i2c_master_dev_handle_t ft;
@@ -200,7 +203,100 @@ static void home(void){
         line(244,22,AMBER,buf);
     }
     tile(6,269,112,46,MINT,BG,"SCAN");
-    tile(122,269,112,46,BLUE,WHITE,"SELFTEST");
+    tile(122,269,112,46,BLUE,WHITE,count>0?"DETAILS":"SELFTEST");
+}
+static bool info;
+static int network;
+static void details_view(void){
+    const struct cell *c=&results[page];
+    char b[48];
+    info=true;
+    line(54,266,WHITE,"");
+    snprintf(b,sizeof b,"B%d / PCI %d",c->band,c->pci);
+    line(55,30,MINT,b);
+    snprintf(b,sizeof b,"%.1f MHZ / %d PORTS",c->khz/1000.,c->ports);
+    line(86,26,WHITE,b);
+    if(c->sib1 && c->si.nplmn>0){
+        const struct sib1_info *s=&c->si;
+        int m=network;
+        snprintf(b,sizeof b,"PLMN %03d-%0*d",s->plmn[m].mcc,
+                 s->plmn[m].mnc_digits==3?3:2,s->plmn[m].mnc);
+        tile(6,115,228,40,CARD,MINT,b);
+        snprintf(b,sizeof b,"TAC %u",s->tac);
+        line(156,24,WHITE,b);
+        snprintf(b,sizeof b,"CELL %u",s->cell_id);
+        line(181,24,WHITE,b);
+        line(206,24,s->barred?AMBER:MINT,s->barred?"CELL BARRED":"SIB1 DECODED");
+        if(s->nplmn>1) line(233,26,MINT,"TAP PLMN TO CYCLE");
+    }else{
+        line(129,32,AMBER,"NO NETWORK ID");
+        line(163,28,WHITE,!c->nprb?"NO MIB":c->nprb!=50?"NEEDS 10 MHZ":
+             (c->ports!=2 && c->ports!=4)?"NEEDS 2 OR 4 PORTS":"NO VALID SIB1");
+        line(202,28,MINT,"METER AVAILABLE");
+    }
+    tile(6,269,112,46,CARD,WHITE,"BACK");
+    tile(122,269,112,46,MINT,BG,"METER");
+}
+
+void panel_meter_start(int khz,int pci){
+    char b[40];
+    if(taps) xQueueReset(taps);
+    line(54,266,WHITE,"");
+    line(55,30,MINT,"LIVE METER");
+    snprintf(b,sizeof b,"%.1f MHZ  PCI %d",khz/1000.,pci);
+    line(85,32,WHITE,b);
+    line(130,36,WHITE,"SEARCHING");
+    tile(6,269,228,46,AMBER,BG,"STOP");
+}
+void panel_meter_sample(const struct cell *c){
+    char b[48];
+    if(!c){
+        line(120,140,AMBER,"SIGNAL LOST");
+        return;
+    }
+    snprintf(b,sizeof b,"%.1f DB REL",c->signal_db);
+    line(120,34,WHITE,b);
+    snprintf(b,sizeof b,"SNR %.1f DB",c->snr_db);
+    line(154,34,MINT,b);
+    int width=c->snr_db>20?220:c->snr_db>0?(int)(11*c->snr_db):0;
+    tile(10,195,width,12,MINT,MINT,"");
+    tile(10+width,195,220-width,12,CARD,CARD,"");
+    snprintf(b,sizeof b,"OFFSET %.0f HZ",c->cfo_hz);
+    line(217,36,WHITE,b);
+}
+bool panel_meter_stop(void){
+    Tap t;
+    while(taps && xQueueReceive(taps,&t,0)==pdTRUE)
+        if(t.y>=269) return true;
+    return touch_fault;
+}
+void panel_meter_end(void){
+    if(taps) xQueueReset(taps);
+    info=false;
+    home();
+}
+
+// Host-checked LTE reference signals, generated in memory only.
+extern int srsran_zc_sequence_generate_lte(uint32_t,uint32_t,float,uint32_t,float _Complex *);
+static int references(void){
+    float _Complex base[24],z[24];
+    int passed=0;
+    for(int rb=1;rb<=2;rb++) for(int g=0;g<30;g++){
+        if(srsran_zc_sequence_generate_lte(g,0,0,rb,base)) continue;
+        for(int s=0;s<12;s++){
+            float a=6.28318530718f*s/12;
+            if(srsran_zc_sequence_generate_lte(g,0,a,rb,z)) continue;
+            float _Complex dot=0;
+            int k=0;
+            for(;k<12*rb;k++){
+                float _Complex want=base[k]*(cosf(a*k)+_Complex_I*sinf(a*k));
+                if(!(fabsf(cabsf(z[k])-1)<0.0001f && cabsf(want-z[k])<0.0001f)) break;
+                dot+=conjf(base[k])*z[k];
+            }
+            if(k==12*rb && (!s || cabsf(dot)<0.001f)) passed++;
+        }
+    }
+    return passed;
 }
 static int test_n,test_bad,test_noise;
 void panel_test_report(int n,int bad,int noise){
@@ -214,6 +310,9 @@ static void test_view(void){
     line(150,30,WHITE,buf);
     snprintf(buf,sizeof buf,"%d FALSE / 10",test_noise);
     line(185,30,WHITE,buf);
+    int good=references();
+    snprintf(buf,sizeof buf,"UL MATH %d/720",good);
+    line(215,28,good==720?MINT:AMBER,buf);
 }
 void panel_pll(void){atomic_fetch_add(&pll_count,1);}
 bool panel_point(int khz,int done,int total,int n,int skipped){
@@ -249,6 +348,7 @@ bool panel_point(int khz,int done,int total,int n,int skipped){
 }
 void panel_summary(int skips){missed=skips;}
 void panel_begin(bool test, bool dual){
+    info=false;
     active_band=-1;
     paired=dual;
     stopped=false; missed=0; pll_count=0; test_n=0;
@@ -274,10 +374,21 @@ int panel_poll(void){
     if(fault!=(int)touch_fault){
         fault=touch_fault;
         if(fault) line(269,46,AMBER,"TOUCH OFFLINE");
-        else home();
+        else {info=false; home();}
     }
     Tap t;
     if(!taps || xQueueReceive(taps,&t,0)!=pdTRUE) return 0;
+    if(info){
+        const struct cell *c=&results[page];
+        if(t.y>=269 && t.y<315 && t.x<118){info=false; home();}
+        else if(t.y>=269 && t.y<315 && t.x>=122){
+            scan_lock(c->khz,c->pci,correction?3:CS_SHIFTS_WIDE);
+        }else if(t.y>=115 && t.y<155 && c->sib1 && c->si.nplmn>1){
+            network=(network+1)%c->si.nplmn;
+            details_view();
+        }
+        return 0;
+    }
     if(t.y>=60 && t.y<108 && (t.x<58 || t.x>=182)){
         if(paired) band_index=t.x<58?0:1;
         else band_index=(band_index+(t.x<58?7:1))%8;
@@ -291,7 +402,11 @@ int panel_poll(void){
         home();
     }else if(t.y>=269 && t.y<315){
         if(t.x>=6 && t.x<118) return paired?-2:bands[band_index];
-        if(t.x>=122 && t.x<234) return -1;
+        if(t.x>=122 && t.x<234){
+            if(count<=0) return -1;
+            network=0;
+            details_view();
+        }
     }
     return 0;
 }
