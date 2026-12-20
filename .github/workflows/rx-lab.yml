@@ -4,9 +4,9 @@ on:
     branches: [lab/v0.1.0-rx]
   workflow_dispatch:
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
+env:
+  CS_VERSION: 0.2.0-lab.${{ github.run_number }}.${{ github.run_attempt }}
 concurrency:
   group: rx-lab
   cancel-in-progress: false
@@ -28,38 +28,50 @@ jobs:
         run: |
           . /opt/esp/idf/export.sh
           python tools/build_rx.py
+      - name: Build and check FNK0104B touchscreen scanner
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          python tools/build_touch.py
       - name: Package binaries and corresponding source
         shell: bash
         run: |
-          mkdir -p dist/control dist/upstream-rx
-          for pair in "firmware/build:dist/control" ".upstream/NoModem/apps/cell_scan/build:dist/upstream-rx"; do
+          mkdir -p dist/FNK0104B dist/control dist/upstream-rx
+          for pair in ".upstream/Touch/apps/cell_scan/build:dist/FNK0104B" "firmware/build:dist/control" ".upstream/NoModem/apps/cell_scan/build:dist/upstream-rx"; do
             src=${pair%%:*}
             dst=${pair#*:}
             cp "$src"/flasher_args.json "$dst/"
             cp "$src"/*.bin "$dst/"
-            cp -r "$src"/bootloader "$src"/partition_table "$dst/"
+            mkdir -p "$dst"/{bootloader,partition_table}
+            cp "$src"/bootloader/bootloader.bin "$dst"/bootloader/
+            cp "$src"/partition_table/partition-table.bin "$dst"/partition_table/
           done
           git -c safe.directory="$GITHUB_WORKSPACE" archive HEAD | gzip > dist/cellshift-source.tar.gz
-          tar --exclude=.git --exclude=build -czf dist/nomodem-source.tar.gz -C .upstream NoModem
+          tar --exclude=.git --exclude=build -czf dist/nomodem-source.tar.gz -C .upstream NoModem Touch
           printf '%s\n' "$GITHUB_SHA" > dist/commit.txt
-          printf '%s\n' 'Build only; no hardware tests. Control and upstream RX are separate firmware images. Verify flash settings before use.' > dist/README.txt
-          printf '%s\n' "0.1.0-lab.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" > dist/version.txt
-          tar -czf CellShift-RX-LAB.tar.gz -C dist .
+          printf '%s\n' 'FNK0104B is the 16 MB touchscreen scanner. upstream-rx is the headless recovery image. control is serial only. Back up first. Hardware validation pending.' > dist/README.txt
+          printf '%s\n' "$CS_VERSION" > dist/version.txt
+          tar -czf CellShift-${{ env.CS_VERSION }}.tar.gz -C dist .
       - name: Prepare web installer
         shell: bash
         run: |
+          . /opt/esp/idf/export.sh
           cp -r installer site
           python - <<'PY'
           import json, pathlib, shutil, os
-          src=pathlib.Path(".upstream/NoModem/apps/cell_scan/build")
           dst=pathlib.Path("site")
-          args=json.loads((src/"flasher_args.json").read_text())
-          parts=[]
-          for i,(offset,name) in enumerate(args["flash_files"].items()):
-              out=f"part-{i}.bin"
-              shutil.copyfile(src/name,dst/out)
-              parts.append({"path":out,"offset":int(offset,0)})
-          (dst/"manifest.json").write_text(json.dumps({"name":"CellShift RX LAB (upstream scanner)","version":"0.1.0-lab."+os.environ["GITHUB_RUN_NUMBER"]+"."+os.environ["GITHUB_RUN_ATTEMPT"],"commit":os.environ["GITHUB_SHA"],"builds":[{"chipFamily":"ESP32-S3","parts":parts}]}))
+          ver=os.environ["CS_VERSION"]
+          for target,filename in [("FNK0104B","manifest.json"),("upstream-rx","recovery.json")]:
+              src=pathlib.Path("dist")/target
+              args=json.loads((src/"flasher_args.json").read_text())
+              parts=[]
+              for offset,name in args["flash_files"].items():
+                  out=f"{target}-{ver}-{offset}.bin"
+                  shutil.copyfile(src/name,dst/out)
+                  assert (dst/out).stat().st_size>0
+                  parts.append({"path":out,"offset":int(offset,0)})
+              assert sorted(p["offset"] for p in parts)==[0,32768,65536]
+              (dst/filename).write_text(json.dumps({"name":"CellShift "+target,"version":ver,"commit":os.environ["GITHUB_SHA"],"builds":[{"chipFamily":"ESP32-S3","parts":parts}]}))
           PY
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -67,9 +79,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: CellShift-RX-LAB
-          path: CellShift-RX-LAB.tar.gz
+          path: CellShift-${{ env.CS_VERSION }}.tar.gz
           if-no-files-found: error
   release:
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.0-rx-lab-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" CellShift-RX-LAB.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v0.1.0-lab.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT} RX" --notes "Build-only baseline. Separate control and upstream scanner images; no integrated touchscreen or hardware validation."
+          gh release create "v$CS_VERSION" CellShift-${{ env.CS_VERSION }}.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v$CS_VERSION FNK0104B Touch RX" --notes "16 MB Freenove FNK0104B touch scanner. Separate headless recovery and control builds. Hardware testing pending. Back up before flashing."
   deploy:
     permissions:
       pages: write

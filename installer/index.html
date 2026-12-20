@@ -1,1 +1,55 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CellShift RX LAB Installer</title><script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script><style>body{background:#101820;color:#e6f5f4;font:17px system-ui;max-width:760px;margin:60px auto;padding:24px}h1{color:#5eead4;font-size:48px}section{border:1px solid #34545a;border-radius:16px;padding:24px;margin:24px 0}a{color:#5eead4}button{padding:12px}small{color:#b5c8ca}</style><h1>CellShift</h1><p>RX LAB · ESP32-S3 browser installer</p><section><h2>Receive-only scanner baseline</h2><p>This installs the upstream NoModem scanner, not the integrated CellShift touchscreen firmware. Freenove FNK0104B compatibility has not been verified. Flashing may overwrite existing firmware. Back up your device first.</p><p id="status">Checking published firmware…</p><esp-web-install-button id="install" manifest="manifest.json" style="display:none"></esp-web-install-button><p><small>Use desktop Chrome or Edge and a native USB data cable. No cellular transmission features are included in this scanner baseline.</small></p></section><p><a href="https://github.com/retrodroid32/CellShift/releases">LAB releases</a> · <a href="https://github.com/retrodroid32/CellShift/actions">Build status</a></p><script>fetch('manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(m=>{document.querySelector('#status').textContent='Published build: '+m.version;document.querySelector('#install').style.display='inline-block'}).catch(()=>document.querySelector('#status').textContent='No verified build published yet.');</script></html>
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CellShift • Freenove 2.8″</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script>
+<style>
+body{background:#09151e;color:#e8f5fc;font:17px/1.55 system-ui;max-width:650px;margin:6vh auto;padding:22px}
+h1{font-size:46px;letter-spacing:-2px;margin:0}h2{margin:8px 0;font-size:23px}
+a,header,strong{color:#63efd2}header{font:600 13px monospace;letter-spacing:2px}
+article,details{border:1px solid #284552;background:#102431;padding:22px;border-radius:18px;margin:20px 0}
+aside{border-left:3px solid #f6bb70;padding-left:16px;color:#ffdbac}
+small{color:#bdd1df}summary{cursor:pointer}label{display:block;margin:20px 0}
+button{border:0;border-radius:9px;padding:15px 24px;background:#63efd2;color:#052332;font:bold 16px system-ui;cursor:pointer}
+</style></head><body>
+<header>ESP32-S3 / LTE RECEIVE ONLY</header>
+<h1>CellShift</h1>
+<article><header>FREENOVE 2.8″ • 16 MB</header>
+<h2>FNK0104B touchscreen scanner</h2>
+<strong id="version">Checking version…</strong>
+<p>Use + and − to select a band. Tap Scan, then tap a result to cycle through cells. Selftest checks the decoder with synthetic signals.</p>
+<aside>Experimental hardware build. Installation can erase flash, including settings and calibration. Back up first. Use desktop Chrome or Edge with a USB data cable.</aside>
+<label><input type="checkbox" id="agree"> I have the 2.8″ FNK0104B and understand the erase risk.</label>
+<div id="touch"></div></article>
+<details><summary>Recovery only • USB console, blank LCD</summary>
+<p>The original NoModem c47d28d scanner uses a 4 MB layout. It has no screen or touch support. Flashing can erase your settings.</p>
+<label><input type="checkbox" id="restore"> Install the headless recovery image</label><div id="backup"></div></details>
+<a href="https://github.com/retrodroid32/CellShift/releases">LAB versions and source</a> · <a href="https://github.com/retrodroid32/CellShift/actions">Build history</a>
+<script>
+async function load(file,check,box,title){
+ const target=document.getElementById(box), input=document.getElementById(check);
+ input.disabled=true;
+ try{
+  const resp=await fetch(file,{cache:"no-store"});
+  if(!resp.ok)throw Error("Manifest unavailable");
+  const m=await resp.json(), b=m.builds[0];
+  if(!m.name.endsWith(title)||b.chipFamily!=="ESP32-S3"||b.parts.length!==3)throw Error("Unexpected firmware");
+  if(box==="touch")document.getElementById("version").textContent="v"+m.version+" · "+m.commit.slice(0,8);
+  for(const part of b.parts){
+   if(!part.path.startsWith(title+"-"+m.version+"-"))throw Error("Version mismatch");
+   const r=await fetch(part.path);
+   if(!r.ok||!(await r.arrayBuffer()).byteLength)throw Error("Firmware unavailable. Refresh to retry.");
+  }
+  if(!navigator.serial)throw Error("Web Serial unavailable. Use desktop Chrome or Edge.");
+  const el=document.createElement("esp-web-install-button");
+  el.setAttribute("manifest",file+"?v="+encodeURIComponent(m.version));
+  const btn=document.createElement("button");
+  btn.slot="activate";btn.textContent="Connect • "+title+" v"+m.version;
+  el.append(btn);
+  input.checked=false;input.disabled=false;
+  input.onchange=()=>target.replaceChildren(...(input.checked?[el]:[]));
+ }catch(e){target.textContent=e.message}
+}
+load("manifest.json","agree","touch","FNK0104B");
+document.querySelector("details").addEventListener("toggle",()=>load("recovery.json","restore","backup","upstream-rx"),{once:true});
+</script></body></html>

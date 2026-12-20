@@ -1,0 +1,166 @@
+--- a/apps/cell_scan/main/app_main.c
++++ b/apps/cell_scan/main/app_main.c
+@@ -15,10 +15,17 @@
+ #include "scan.h"
+ #include "sdr_os.h"
+ 
++#include "panel.h"
++#include "version.h"
++static int panel_log(const char *fmt, va_list ap)
++{
++    if (strstr(fmt,"pll_cal")) panel_pll();
++    return sdr_console_vprintf(fmt,ap);
++}
+ #define SCAN_CORE 1
+ #define P sdr_console_printf
+ 
+-static const char build_stamp[] = LTE_BUILD_STAMP;
++static const char build_stamp[] = "CellShift " CS_VERSION " / " LTE_BUILD_STAMP;
+ static struct cell g_cells[SCAN_CELLS_MAX];
+ static int g_n = -1;		/* cells of the last scan, -1: none yet */
+ static bool g_stored;		/* the crystal value came from NVS */
+@@ -81,9 +88,11 @@
+ 		}
+ 		ranges = (const int32_t (*)[2])r, count = 1;
+ 	}
++	panel_begin(false);
+ 	g_n = scan_run(ranges, count, g_stored ? 3 : CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
+ 	scan_print(g_cells, g_n);
+ 	calibrate();
++	panel_end(g_cells,g_n,esp_sdr_get_freq_corr_ppb());
+ }
+ 
+ /* xtal: the stored crystal value; xtal clear: forget it (the next scan measures again). */
+@@ -106,13 +115,19 @@
+ 	else if (!strcmp(w[0], "lock") && (n == 2 || n == 3))
+ 		scan_lock(mhz_to_khz(w[1]), n == 3 ? atoi(w[2]) : -1, g_stored ? 3 : CS_SHIFTS_WIDE);
+ 	else if (!strcmp(w[0], "xtal")) cmd_xtal(w, n);
+-	else if (!strcmp(w[0], "selftest")) scan_selftest();
++	else if (!strcmp(w[0], "selftest")) {
++        panel_begin(true);
++        scan_selftest();
++        panel_end(NULL,-2,esp_sdr_get_freq_corr_ppb());
++    }
+ 	else if (!strcmp(w[0], "diag") && n == 2) { /* one raster point, every step printed; the crystal is not stored */
+ 		const int32_t k = mhz_to_khz(w[1]), r[1][2] = {{k, k}};
++		panel_begin(false);
+ 		scan_diag = 1;
+ 		P("diag: ppb %ld\n", (long)esp_sdr_get_freq_corr_ppb());
+ 		g_n = scan_run(r, 1, CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
+ 		scan_diag = 0;
++		panel_end(g_cells,g_n,esp_sdr_get_freq_corr_ppb());
+ 		scan_print(g_cells, g_n);
+ 	}
+ 	else if (!strcmp(w[0], "gain") && n == 2) P("gain %s: %d\n", w[1], esp_sdr_rx_set_gain(atoi(w[1])));
+@@ -143,13 +158,14 @@
+ 	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], xtal [clear], "
+ 	       "selftest, diag <MHz>\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+ 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};
++	panel_start(rc,ppb);
+ 	lab_shell_run(&shell);
+ }
+ 
+ void app_main(void)
+ {
+ 	sdr_os_init();
+-	esp_log_set_vprintf(sdr_console_vprintf);
++	esp_log_set_vprintf(panel_log);
+ 	if (xTaskCreatePinnedToCore(scan_task, "scan", 16384, NULL, 5, NULL, SCAN_CORE) != pdPASS)
+ 		P("cell_scan: no memory for the task\n");
+ }
+--- a/apps/cell_scan/main/scan.c
++++ b/apps/cell_scan/main/scan.c
+@@ -14,6 +14,7 @@
+ 
+ #include "lte_phy_internal.h"
+ #include "scan.h"
++#include "panel.h"
+ #include "sdr_os.h"
+ 
+ #define P sdr_console_printf
+@@ -275,6 +276,7 @@
+ 		P("scan: %ld.%ld - %ld.%ld MHz\n", (long)(ranges[r][0] / 1000), (long)(ranges[r][0] % 1000 / 100),
+ 		  (long)(ranges[r][1] / 1000), (long)(ranges[r][1] % 1000 / 100));
+ 		for (int32_t khz = ranges[r][0]; khz <= ranges[r][1] && n < max; khz += 100, points++) {
++			if (!panel_point(khz,ranges[r][0],ranges[r][1],n,unreachable)) goto finished;
+ 			if (tune_khz(khz) != 0) {
+ 				unreachable++;
+ 				continue;
+@@ -305,6 +307,8 @@
+ 			if (points % 100 == 99) P("scan: %ld.%ld MHz, %d cells\n", (long)(khz / 1000), (long)(khz % 1000 / 100), n);
+ 		}
+ 	}
++finished:
++	panel_summary(unreachable);
+ 	qsort(out, (size_t)n, sizeof(*out), by_khz);
+ 	P("scan: %d points (%d not tunable), %d cells, %.0f s\n", points, unreachable, n,
+ 	  (double)(esp_timer_get_time() - t) / 1e6);
+@@ -476,6 +480,7 @@
+ 		pss_search(g_x0, n0, CS_SHIFTS_WIDE, &h);
+ 		phantoms += cs_identify(g_x0, n0, g_x1, n1, h.cand[h.best], &id) != 0;
+ 	}
++	panel_test_report(cases,bad,phantoms);
+ 	P("selftest: %d cells, %d wrong; noise only: %d phantoms of 10; per burst: search %lld ms, identify %lld ms\n",
+ 	  cases, bad, phantoms, (long long)(search_us / cases / 1000), (long long)(ident_us / cases / 1000));
+ }
+--- a/apps/lab_shell.c
++++ b/apps/lab_shell.c
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: AGPL-3.0-or-later */
+ /* The lab's USB console line editor and its common commands (lab_shell.h). */
+ #include <ctype.h>
++#include <stdio.h>
++extern int panel_poll(void);
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -78,7 +80,15 @@
+ 
+ 	prompt();
+ 	for (;;) {
+-		const int ch = sdr_console_getc();
++		int choice = panel_poll();
++        if (choice) {
++            char request[24];
++            if (choice < 0) strcpy(request,"selftest");
++            else snprintf(request,sizeof request,"scan %d",choice);
++            run(app,request);
++            prompt();
++        }
++        const int ch = sdr_console_getc();
+ 		if (ch < 0) {
+ 			if (echoed) sdr_console_sync();
+ 			echoed = false;
+--- a/apps/cell_scan/main/CMakeLists.txt
++++ b/apps/cell_scan/main/CMakeLists.txt
+@@ -2,9 +2,9 @@
+ 
+ # The console (app_main.c, on apps/lab_shell.c), the scan (scan.c) and the cell search (pss.c, sss.c, synth.c and
+ # sib1.c: plain C, also built on the PC).
+-idf_component_register(SRCS "app_main.c" "scan.c" "pss.c" "sss.c" "synth.c" "sib1.c" "../../lab_shell.c"
++idf_component_register(SRCS "panel.c" "app_main.c" "scan.c" "pss.c" "sss.c" "synth.c" "sib1.c" "../../lab_shell.c"
+                        INCLUDE_DIRS "." "../.."
+-                       REQUIRES esp_sdr sdr_os lte_phy board_xtal esp_timer)
++                       REQUIRES esp_sdr sdr_os lte_phy board_xtal esp_timer esp_driver_gpio esp_driver_spi esp_driver_i2c)
+ # lte_phy_internal.h (the PHY worker's start) is not in lte_phy's public include folder.
+ target_include_directories(${COMPONENT_LIB} PRIVATE ${repo}/components/lte_phy)
+ set_source_files_properties(pss.c sss.c synth.c PROPERTIES COMPILE_OPTIONS "-O2;-ffast-math")
+--- a/components/lte_netif/sdkconfig.lte
++++ b/components/lte_netif/sdkconfig.lte
+@@ -48,7 +48,7 @@
+ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
++CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+ 
+ # lwIP trimmed for a slow raw-IP LTE link: IPv4 only (no RS/MLD/AAAA on the uplink), no DHCP server, 4 sockets
+ # (raise it if you need more), lwIP's task on core 0 (the radio task holds core 1 for a whole link).
+--- a/apps/cell_scan/partitions.csv
++++ b/apps/cell_scan/partitions.csv
+@@ -2,4 +2,4 @@
+ # Name,   Type, SubType, Offset,  Size
+ nvs,      data, nvs,     0x9000,  0x6000,
+ phy_init, data, phy,     0xf000,  0x1000,
+-factory,  app,  factory, 0x10000, 0x3F0000,
++factory,  app,  factory, 0x10000, 0xFF0000,

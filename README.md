@@ -4,49 +4,22 @@
 
 ![Stage](https://img.shields.io/badge/stage-LAB-orange) ![Target](https://img.shields.io/badge/target-ESP32--S3-blue) ![RF](https://img.shields.io/badge/RF-receive%20only-green)
 
-**A touchscreen-first cellular research platform for the Freenove FNK0104B.**
+## Freenove FNK0104B • v0.2.0 LAB
 
-CellShift aims to integrate experimental NoModem radio research with portable diagnostics and conventional host interfaces. It is not a certified cellular modem, and does not provide free cellular service.
+[Web installer](https://retrodroid32.github.io/CellShift/) · [Versioned builds and corresponding source](https://github.com/retrodroid32/CellShift/releases)
 
-## Architecture
+Choose **FNK0104B touchscreen scanner** for the 2.8-inch 16 MB ESP32-S3. Check that the installer shows v0.2.0-lab or later. Back up before flashing. Installation can erase data. Recovery is the headless scanner and leaves the LCD blank.
 
-![Animated receive pipeline](docs/assets/data-flow.svg)
+1. Confirm the version on the portrait display. Run SELFTEST and check for 30/30 correct and zero false detections.
+2. Select Band 2 with + or − and tap SCAN. STOP takes effect between tuning points. Tap a result to see the next cell. Signals are relative dB.
+3. Try Band 66 (2170.1–2200 MHz in this scanner). The upstream band map assigns overlapping channels to the first match. Band 4 has no independent preset. SKIP counts tuning failures and PLL counts matching log formats only.
 
-The diagrams are conceptual animations, not live measurements.
+![Receive pipeline](docs/assets/data-flow.svg)
 
-| Mode | Planned capability | Status |
-|---|---|---|
-| Scanner | LTE discovery and signal diagnostics | Pending integration |
-| USB modem | Serial AT commands and telemetry | Planned |
-| Embedded | UART control | Planned |
-| Hotspot | Future authorized cellular routing | Disabled |
+The animation is conceptual. The touchscreen shares the receiver task with the USB console. The standalone control firmware under firmware/ is a separate prototype. No cellular transmission, attachment, routing or internet access. The headless baseline detected live cells on the board. The integrated UI needs physical validation.
 
-## Hardware
+### Build
 
-Primary target: Freenove FNK0104B, 2.8-inch ESP32-S3 touchscreen. Display, touch, SD, battery and pin mapping must be verified against the exact board revision. Native RF frequency coverage is not assumed; US LTE band compatibility is unverified.
+From a clean ESP-IDF 6.1.1 shell run `python tools/build_rx.py` followed by `python tools/build_touch.py`. The second command applies [the integration patch](touch/scanner.patch) to a separate checkout and compiles [panel.c](touch/panel.c). The existing post-link TX check stays enabled. The touch image is in `.upstream/Touch/apps/cell_scan/build`. Each workflow build records the run and attempt on the device, website and release.
 
-## v0.1.0 RX acceptance
-
-- [ ] Pin upstream NoModem revision and verify licensing.
-- [ ] Verify board schematic and ESP-IDF toolchain.
-- [ ] Compile receive-only firmware with transmit paths excluded.
-- [ ] Bring up display, touch and USB diagnostics.
-- [ ] Validate RF reception against a known signal.
-- [ ] Add SD logging and UART interface.
-- [ ] Add Windows configuration utility.
-- [ ] Publish test results and versioned LAB artifacts.
-
-## Safety and limitations
-
-No cellular transmission, attachment, internet connectivity or carrier compatibility is implemented. Do not transmit on public cellular frequencies. Future transmit experiments require an authorized controlled RF environment. No SIM card does not mean no authentication or subscription.
-
-## Development
-
-The active branch is `lab/v0.1.0-rx`. No production release or merge without owner approval. No flashable firmware is available yet.
-
-## References
-
-- [NoModem article](https://circuitdigest.com/news/nomodem-turns-a-5-esp32-s3-into-a-working-4g-lte-cellular-modem-with-no-sim-card)
-- [ESP-IDF documentation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/)
-
-Upstream source and license verification remain required before importing code.
+Based on [NoModem](https://github.com/jonathanmuller/NoModem/tree/c47d28d62d4e1b0a96826e987c8fd857d81acecb) with its AGPL and third-party notices in the included source. [Board wiring](https://github.com/retrodroid32/SquachWatch-CYD/blob/master/docs/PINOUT.md). Development stays on LAB branches.
