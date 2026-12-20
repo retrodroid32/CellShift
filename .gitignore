@@ -1,0 +1,6 @@
+.upstream/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+__pycache__/
+.venv/
