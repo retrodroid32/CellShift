@@ -81,12 +81,14 @@ jobs:
         run: |
           gh release create "v0.1.0-rx-lab-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" CellShift-RX-LAB.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CellShift v0.1.0 RX LAB" --notes "Build-only baseline. Separate control and upstream scanner images; no integrated touchscreen or hardware validation."
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     needs: [build, release]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/configure-pages@v5
       - uses: actions/deploy-pages@v4
         id: deployment
